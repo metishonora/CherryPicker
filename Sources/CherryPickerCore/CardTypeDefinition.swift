@@ -12,6 +12,7 @@ public struct CardTypeBenefitDefinition: Equatable, Sendable {
     public let rateBasisPoints: Int
     public let monthlyMaximumAmount: Int?
     public let recurringPaymentOnly: Bool
+    public let requiresPaymentMethod: Bool
     public let exclusionNotes: [String]
 
     public init(
@@ -25,6 +26,7 @@ public struct CardTypeBenefitDefinition: Equatable, Sendable {
         rateBasisPoints: Int,
         monthlyMaximumAmount: Int?,
         recurringPaymentOnly: Bool = false,
+        requiresPaymentMethod: Bool = false,
         exclusionNotes: [String] = []
     ) {
         self.id = id
@@ -37,6 +39,7 @@ public struct CardTypeBenefitDefinition: Equatable, Sendable {
         self.rateBasisPoints = rateBasisPoints
         self.monthlyMaximumAmount = monthlyMaximumAmount
         self.recurringPaymentOnly = recurringPaymentOnly
+        self.requiresPaymentMethod = requiresPaymentMethod
         self.exclusionNotes = exclusionNotes
     }
 }
@@ -98,6 +101,7 @@ public protocol CardTypeDefining: Sendable {
     var benefits: [CardTypeBenefitDefinition] { get }
     var performanceExclusions: [String] { get }
     var benefitExclusions: [String] { get }
+    var reviewRules: CardReviewRules? { get }
 
     func identifies(messageBody: String) -> Bool
     func parse(_ originalMessage: String) -> ParseResult
@@ -105,16 +109,15 @@ public protocol CardTypeDefining: Sendable {
 }
 
 public extension CardTypeDefining {
+    var reviewRules: CardReviewRules? { nil }
+
     func matches(parsedCardIdentifier: String, storedLastFour: String) -> Bool {
         parsedCardIdentifier == storedLastFour
     }
 }
 
-/// The single card type supported by the MVP.
-///
-/// Benefit terms are the verified values supplied for issue #9. Eligibility
-/// remains a user decision in the MVP review flow; these values describe the
-/// policy and drive the displayed calculation rate and monthly cap.
+/// The verified terms from issue #9 drive suggestions and calculations.
+/// Only the user's confirmed decisions affect the dashboard.
 public struct MGTheBetterCheckCardDefinition: CardTypeDefining {
     public let code = "mg.the-better-check"
     public let displayName = "MG 더나은 체크카드"
@@ -128,6 +131,16 @@ public struct MGTheBetterCheckCardDefinition: CardTypeDefining {
     public let performanceThresholdAmounts = [300_000]
     public let benefitLimitPolicy = CardTypeBenefitLimitPolicy.perBenefit
     public let performanceCalculationBasis = "‘더나은’ 정상 이용금액"
+    public let reviewRules: CardReviewRules? = .init(
+        excludedFromBoth: ["후불교통", "후불교통대금", "소액신용결제", "해외가맹점"],
+        excludedFromBenefits: ["국세", "지방세", "관세", "공공요금", "대학등록금", "대학원등록금", "상품권", "선불카드충전"],
+        checkExclusions: ["해외", "교통", "택시", "철도", "코레일", "버스", "공공기관", "관세", "선불", "MD상품"],
+        merchantAliases: [
+            "스타벅스": ["에스씨케이컴퍼니", "(주)에스씨케이컴퍼니", "스타벅스코리아"],
+            "메가커피": ["메가엠지씨커피", "메가MGC커피"]
+        ],
+        checkLocation: ["백화점", "할인점", "아울렛", "아웃렛", "쇼핑몰", "공항", "호텔", "마트", "몰점"]
+    )
     public let benefits: [CardTypeBenefitDefinition] = [
         CardTypeBenefitDefinition(
             id: UUID(uuidString: "00000000-0000-0000-0001-000000004775")!,
@@ -138,7 +151,8 @@ public struct MGTheBetterCheckCardDefinition: CardTypeDefining {
             minimumTransactionAmount: 10_000,
             requiredPreviousMonthPerformanceAmount: 300_000,
             rateBasisPoints: 2_000,
-            monthlyMaximumAmount: 6_000
+            monthlyMaximumAmount: 6_000,
+            requiresPaymentMethod: true
         ),
         CardTypeBenefitDefinition(
             id: UUID(uuidString: "00000000-0000-0000-0002-000000004775")!,
@@ -223,6 +237,20 @@ public struct MGPlusSHanaCardDefinition: CardTypeDefining {
         PerformanceBenefitTier(minimumPreviousMonthPerformanceAmount: 1_000_000, maximumAmount: 60_000)
     ])
     public let performanceCalculationBasis = "전월 정상 이용금액"
+    public let reviewRules: CardReviewRules? = .init(
+        excludedFromBoth: [
+            "국세", "지방세", "수도요금", "우편요금", "과태료", "범칙금", "벌금", "국민연금",
+            "고용보험료", "산재보험료", "건강보험료", "스쿨뱅킹", "대학등록금", "대학원등록금",
+            "상품권", "기프트카드", "선불카드충전", "하나머니충전", "부동산임대료"
+        ],
+        excludedFromPerformance: ["전기요금", "도시가스요금", "아파트관리비"],
+        excludedFromBenefits: ["무이자할부", "부분무이자할부"],
+        checkExclusions: ["세입금", "부담금", "납입금", "공과금", "도시가스", "무이자", "보험료", "임대료"],
+        checkRecurring: [
+            "멤버", "구독", "정기", "Netflix", "디즈니", "Disney", "YouTube", "웨이브",
+            "TVING", "네이버플러스", "컬리", "쿠팡", "와우", "Apple", "Google", "구글", "애플"
+        ]
+    )
     public let benefits: [CardTypeBenefitDefinition] = [
         CardTypeBenefitDefinition(
             id: UUID(uuidString: "00000000-0000-0012-0001-000000000001")!,
@@ -233,7 +261,8 @@ public struct MGPlusSHanaCardDefinition: CardTypeDefining {
             minimumTransactionAmount: 10_000,
             requiredPreviousMonthPerformanceAmount: nil,
             rateBasisPoints: 1_000,
-            monthlyMaximumAmount: nil
+            monthlyMaximumAmount: nil,
+            requiresPaymentMethod: true
         ),
         CardTypeBenefitDefinition(
             id: UUID(uuidString: "00000000-0000-0012-0002-000000000002")!,

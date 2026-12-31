@@ -14,7 +14,7 @@ DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer swift test
 거래 검토 미리보기의 비동기 응답 순서, 오류 복구와 서버 계산값 표시는 다음으로 검증한다.
 
 ```sh
-node --test Scripts/benefit-review-preview.test.mjs
+node --test Scripts/benefit-review-preview.test.mjs Scripts/review-suggestions.test.mjs
 ```
 
 테스트는 변경된 제품 흐름의 관찰 가능한 결과를 확인한다. 최소 제품에서는
@@ -22,6 +22,8 @@ node --test Scripts/benefit-review-preview.test.mjs
 
 - 합성 이벤트 저장과 파싱 실패 원문 보존
 - 동일 eventId 재전송 멱등성
+- 카드별 제외 조건, 금액 경계, 승인 확인 이력 일치·충돌과 불확실한 정기결제
+- 자동 분류 조회의 무변경성, 추천별 선택 확정, 오래된 일괄 요청의 전체 거절
 - 10분 거래 중복 규칙
 - 디스크 SQLite 재오픈 후 데이터 보존
 - exact-login 거절

@@ -16,6 +16,7 @@ public enum SQLiteEventStoreError: Error, Equatable, Sendable {
 
 public enum ManagementStoreError: Error, Equatable, Sendable {
     case invalidInput
+    case reviewConflict
 }
 
 private let sqliteTransient = unsafeBitCast(
@@ -622,7 +623,8 @@ public actor SQLiteEventStore {
         for (offset, value) in bindings.enumerated() {
             try bindText(value, to: statement, at: Int32(offset + 1))
         }
-        let transactions = try decodeManagedTransactions(from: statement, forCalculation: forCalculation)
+        var transactions = try decodeManagedTransactions(from: statement, forCalculation: forCalculation)
+        if scope == "unreviewed" { transactions = try suggestingReviews(for: transactions) }
         guard let period else { return transactions }
         return transactions
             .filter { $0.occurredAt >= period.start && $0.occurredAt < period.end }
@@ -631,6 +633,59 @@ public actor SQLiteEventStore {
                 if $0.capturedAt != $1.capturedAt { return $0.capturedAt > $1.capturedAt }
                 return $0.id.uuidString > $1.id.uuidString
             }
+    }
+
+    /// Read only the fields that contribute evidence. Count an approval once
+    /// even if the user selected several benefits for it.
+    private func reviewClassifier(for cardID: UUID) throws -> TransactionReviewClassifier? {
+        guard let card = try managedCard(id: cardID),
+              let type = cardType(code: card.cardTypeCode),
+              var classifier = TransactionReviewClassifier(cardType: type) else { return nil }
+
+        let statement = try prepare("""
+            SELECT ct.merchant, ct.amount, tr.performance, tr.aggregation_excluded,
+                   GROUP_CONCAT(tb.benefit_id)
+            FROM transaction_cards tc
+            JOIN canonical_transactions ct ON ct.id = tc.transaction_id
+            JOIN transaction_reviews tr ON tr.transaction_id = ct.id
+            LEFT JOIN transaction_benefits tb ON tb.transaction_id = ct.id
+            WHERE tc.card_id = ? AND ct.parse_status = 'parsed' AND ct.transaction_kind = 'approval'
+            GROUP BY ct.id
+            """)
+        defer { sqlite3_finalize(statement) }
+        try bindText(cardID.uuidString, to: statement, at: 1)
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { throw SQLiteEventStoreError.statement(lastSQLiteMessage()) }
+            guard let merchant = columnString(statement, at: 0),
+                  let amount = nullableInt(statement, at: 1) else { continue }
+            let performance = columnString(statement, at: 2).flatMap(PerformanceDecision.init(rawValue:))
+            let omitted = sqlite3_column_int(statement, 3) != 0
+            let benefits = (columnString(statement, at: 4) ?? "").split(separator: ",")
+                .compactMap { UUID(uuidString: String($0)) }
+            classifier.recordApproval(
+                merchant: merchant, amount: amount, performance: omitted ? nil : performance,
+                benefitIDs: Set(benefits)
+            )
+        }
+        return classifier
+    }
+
+    private func suggestingReviews(for transactions: [ManagedTransaction]) throws -> [ManagedTransaction] {
+        var classifiers: [UUID: TransactionReviewClassifier] = [:]
+        return try transactions.map { transaction in
+            guard transaction.reviewStatus == .unreviewed, !transaction.aggregationExcluded,
+                  transaction.parseStatus == .parsed, transaction.kind == TransactionKind.approval.rawValue,
+                  let cardID = transaction.cardId, let merchant = transaction.merchant,
+                  let amount = transaction.amount else { return transaction }
+            if classifiers[cardID] == nil {
+                classifiers[cardID] = try reviewClassifier(for: cardID)
+            }
+            var result = transaction
+            result.reviewSuggestion = classifiers[cardID]?.suggestApproval(merchant: merchant, amount: amount)
+            return result
+        }
     }
 
     public func managedTransaction(id: UUID) throws -> ManagedTransaction? {
@@ -672,7 +727,7 @@ public actor SQLiteEventStore {
             throw SQLiteEventStoreError.invalidStoredValue("transaction detail message")
         }
         return TransactionDetailResponse(
-            transaction: transaction,
+            transaction: try suggestingReviews(for: [transaction])[0],
             receivedMessage: receivedMessage
         )
     }
@@ -713,10 +768,13 @@ public actor SQLiteEventStore {
         id: UUID,
         request: TransactionUpdateRequest
     ) throws -> ManagedTransaction? {
-        guard let review = try validatedReview(id: id, request: request) else { return nil }
-
         try beginTransaction()
         do {
+            guard let transaction = try managedTransaction(id: id) else {
+                rollbackTransaction()
+                return nil
+            }
+            let review = try validatedReview(transaction: transaction, request: request)
             try writeReview(review)
             try commitTransaction()
         } catch {
@@ -730,22 +788,32 @@ public actor SQLiteEventStore {
     /// row is written, so one invalid or missing transaction leaves all
     /// transactions unchanged.
     public func reviewTransactions(
-        _ items: [BulkTransactionReviewItem]
+        _ items: [BulkTransactionReviewItem], confirmSuggestions: Bool = false
     ) throws -> [ManagedTransaction]? {
         let ids = items.map(\.id)
         guard !items.isEmpty, Set(ids).count == ids.count else {
             throw ManagementStoreError.invalidInput
         }
-        var reviews: [ValidatedTransactionReview] = []
-        for item in items {
-            guard let review = try validatedReview(id: item.id, request: item.request) else {
-                return nil
-            }
-            reviews.append(review)
-        }
-
         try beginTransaction()
         do {
+            // Recompute once against the same snapshot that will be written.
+            // A batch must not train itself or replace a newer manual decision.
+            var transactions = try ids.compactMap { try managedTransaction(id: $0) }
+            guard transactions.count == items.count else {
+                rollbackTransaction()
+                return nil
+            }
+            if confirmSuggestions { transactions = try suggestingReviews(for: transactions) }
+            let reviews = try zip(transactions, items).map { transaction, item in
+                if confirmSuggestions {
+                    guard let suggestion = transaction.reviewSuggestion, suggestion.isComplete,
+                          !item.aggregationExcluded, item.review.memo == transaction.memo,
+                          item.review.performance == suggestion.performance,
+                          item.review.benefitIds == suggestion.benefitIds
+                    else { throw ManagementStoreError.reviewConflict }
+                }
+                return try validatedReview(transaction: transaction, request: item.request)
+            }
             for review in reviews {
                 try writeReview(review)
             }
@@ -766,10 +834,12 @@ public actor SQLiteEventStore {
     }
 
     private func validatedReview(
-        id: UUID,
+        transaction: ManagedTransaction,
         request: TransactionUpdateRequest
-    ) throws -> ValidatedTransactionReview? {
-        guard let transaction = try managedTransaction(id: id) else { return nil }
+    ) throws -> ValidatedTransactionReview {
+        if request.onlyIfUnreviewed == true && transaction.reviewStatus != .unreviewed {
+            throw ManagementStoreError.reviewConflict
+        }
         guard let assignedCardID = transaction.cardId else {
             throw ManagementStoreError.invalidInput
         }
@@ -793,7 +863,7 @@ public actor SQLiteEventStore {
             }
         }
         return ValidatedTransactionReview(
-            id: id,
+            id: transaction.id,
             performance: performance,
             benefitIDs: benefitIDs,
             memo: request.review.memo,

@@ -1,4 +1,5 @@
 import Foundation
+import CherryPickerCore
 
 public struct CardBenefit: Codable, Equatable, Sendable {
     public let id: UUID
@@ -189,10 +190,7 @@ public enum TransactionReviewStatus: String, Codable, Equatable, Sendable {
     case reviewed
 }
 
-public enum PerformanceDecision: String, Codable, Equatable, Sendable {
-    case included
-    case excluded
-}
+public typealias PerformanceDecision = CherryPickerCore.PerformanceDecision
 
 public struct ManagedTransaction: Codable, Equatable, Sendable {
     public let id: UUID
@@ -210,6 +208,7 @@ public struct ManagedTransaction: Codable, Equatable, Sendable {
     public let benefitIds: [UUID]
     public let memo: String
     public let aggregationExcluded: Bool
+    public internal(set) var reviewSuggestion: ReviewSuggestion?
 
     public init(
         id: UUID,
@@ -294,9 +293,12 @@ public struct TransactionUpdateRequest: Codable, Equatable, Sendable {
     public let review: TransactionReviewInput
     public let aggregationExcluded: Bool
 
-    public init(review: TransactionReviewInput, aggregationExcluded: Bool) {
+    public let onlyIfUnreviewed: Bool?
+
+    public init(review: TransactionReviewInput, aggregationExcluded: Bool, onlyIfUnreviewed: Bool? = nil) {
         self.review = review
         self.aggregationExcluded = aggregationExcluded
+        self.onlyIfUnreviewed = onlyIfUnreviewed
     }
 }
 
@@ -312,7 +314,7 @@ public struct BulkTransactionReviewItem: Codable, Equatable, Sendable {
     }
 
     var request: TransactionUpdateRequest {
-        TransactionUpdateRequest(review: review, aggregationExcluded: aggregationExcluded)
+        TransactionUpdateRequest(review: review, aggregationExcluded: aggregationExcluded, onlyIfUnreviewed: true)
     }
 }
 
@@ -321,8 +323,12 @@ public struct BulkTransactionReviewItem: Codable, Equatable, Sendable {
 public struct BulkTransactionReviewRequest: Codable, Equatable, Sendable {
     public let items: [BulkTransactionReviewItem]
 
-    public init(items: [BulkTransactionReviewItem]) {
+    /// Confirm only if the same decisions are still suggested for every item.
+    public let confirmSuggestions: Bool?
+
+    public init(items: [BulkTransactionReviewItem], confirmSuggestions: Bool? = nil) {
         self.items = items
+        self.confirmSuggestions = confirmSuggestions
     }
 }
 

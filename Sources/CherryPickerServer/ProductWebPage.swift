@@ -299,6 +299,7 @@ enum ProductWebPage {
               .cp-actions { grid-template-columns: 1fr 1.25fr; }
             }
             @media (prefers-reduced-motion: reduce) { .cp-progress span { transition: none; } }
+            \#(ReviewSuggestionsWeb.styles)
             \#(CandidateCardSimulationWeb.styles)
           </style>
         </head>
@@ -319,9 +320,11 @@ enum ProductWebPage {
             </nav>
             <main class="cp-main">
               <section id="view-inbox">
-                <div class="cp-heading"><h1>확인할 거래가 <span class="cp-accent"><span id="inbox-count">0</span>건</span> 있어요</h1><p>모든 카드에서 아직 확인하지 않은 거래를 모았습니다.</p></div>
+                <div class="cp-heading"><h1 id="inbox-heading" tabindex="-1"><span id="inbox-heading-label">미확인 거래</span> <span class="cp-accent"><span id="inbox-count">0</span>건</span></h1></div>
+                \#(ReviewSuggestionsWeb.summary)
                 <div id="inbox-toolbar" class="cp-inbox-toolbar" hidden>
-                  <label id="inbox-select-all-label" hidden><input id="inbox-select-all" type="checkbox"><span id="inbox-selected-count">0건 선택</span></label>
+                  <h2 id="inbox-section-title" class="cp-inbox-title" hidden></h2>
+                  <label id="inbox-select-all-label" hidden><input id="inbox-select-all" type="checkbox" aria-label="전체 선택"><span id="inbox-selected-count">0건 선택</span></label>
                   <button id="inbox-select-toggle" class="cp-button cp-button-compact" type="button">여러 건 선택</button>
                 </div>
                 <div id="inbox-list" class="cp-list"></div>
@@ -329,6 +332,7 @@ enum ProductWebPage {
                 <div id="bulk-bar" class="cp-bulk-bar" hidden>
                   <span id="bulk-bar-count">0건 선택</span>
                   <button id="bulk-open" class="cp-button cp-button-primary cp-button-compact" type="button">실적·혜택 설정</button>
+                  <button id="suggestion-save" class="cp-button cp-button-primary cp-button-compact" type="button" hidden>추천대로 확정</button>
                 </div>
                 <div id="bulk-backdrop" class="cp-bulk-backdrop" hidden></div>
                 <section id="bulk-panel" class="cp-bulk-panel" role="dialog" aria-modal="true" aria-labelledby="bulk-title" hidden>
@@ -494,6 +498,7 @@ enum ProductWebPage {
 
                 <div id="review-section" class="cp-section">
                   <h2>검토</h2>
+                  <div id="detail-suggestion" class="cp-hint" hidden></div>
                   <div class="cp-field"><label>실적</label></div>
                   <div class="cp-choice-grid">
                     <div class="cp-choice"><input id="performance-included" name="performance" type="radio" value="included"><label for="performance-included">인정</label></div>
@@ -542,7 +547,8 @@ enum ProductWebPage {
               };
               const currentMonth = monthKeyForDate(new Date());
               const earliestMonth = '2026-08';
-              const state = { cards: [], selectedCardId: null, view: 'inbox', filter: 'all', month: currentMonth, activeTransaction: null, dashboard: null, returnView: 'inbox', inboxTransactions: [], selecting: false, selectedIds: new Set(), bulkSheetOpen: false, settingsPreviousOffsets: null, settingsCurrentOffsets: null };
+              const state = { cards: [], selectedCardId: null, view: 'inbox', filter: 'all', month: currentMonth, activeTransaction: null, dashboard: null, returnView: 'inbox', inboxTransactions: [], selecting: false, reviewingSuggestions: false, savingBatch: false, selectedIds: new Set(), bulkSheetOpen: false, settingsPreviousOffsets: null, settingsCurrentOffsets: null };
+              let inboxSequence = 0;
               let reviewPreviewSequence = 0;
               let visiblePickerYear = Number(currentMonth.slice(0, 4));
               const card = () => state.cards.find(value => value.id === state.selectedCardId);
@@ -641,7 +647,11 @@ enum ProductWebPage {
                   headers.set('X-CherryPicker-CSRF', 'same-origin');
                 }
                 const response = await fetch(path, { ...options, headers });
-                if (!response.ok) throw new Error(`요청을 처리하지 못했습니다 (${response.status})`);
+                if (!response.ok) {
+                  const error = new Error(response.status === 409 ? '다른 화면에서 거래가 변경됐어요. 목록에서 다시 확인해 주세요.' : `요청을 처리하지 못했습니다 (${response.status})`);
+                  error.status = response.status;
+                  throw error;
+                }
                 return response.json();
               }
 
@@ -692,6 +702,8 @@ enum ProductWebPage {
                 if (view === 'settings') await loadSettings();
               }
 
+              \#(ReviewSuggestionsWeb.script)
+
               function transactionRow(transaction, includeCard, selectable = false) {
                 const cardLabel = transaction.cardDisplayName && transaction.cardLastFour
                   ? `${transaction.cardDisplayName} · ${transaction.cardLastFour}`
@@ -715,6 +727,13 @@ enum ProductWebPage {
                 const amount = document.createElement('span'); amount.className = `cp-row-amount${transaction.kind === 'cancellation' ? ' is-cancellation' : ''}`; amount.textContent = `${transaction.kind === 'cancellation' ? '−' : ''}${won(transaction.amount)}`;
                 const status = document.createElement('span'); status.className = `cp-status${transaction.reviewStatus === 'unreviewed' ? ' is-unconfirmed' : ''}`; status.textContent = transaction.aggregationExcluded ? '집계 제외' : transaction.reviewStatus === 'unreviewed' ? '미확인' : '확인';
                 side.append(amount, status); button.append(main, side);
+                const hint = document.createElement('span');
+                if (selectable) {
+                  hint.className = 'cp-hint';
+                  renderSuggestionHint(hint, transaction);
+                  if (!hint.hidden) button.append(hint);
+                  if (hasFullSuggestion(transaction)) { status.classList.remove('is-unconfirmed'); status.textContent = '추천'; }
+                }
                 const badgeLabels = [];
                 if (transaction.reviewStatus === 'reviewed' && !transaction.aggregationExcluded) {
                   if (transaction.performance === 'included') badgeLabels.push('실적');
@@ -733,7 +752,7 @@ enum ProductWebPage {
                 const decisionLabel = badgeLabels.length > 0
                   ? `, ${badgeLabels.join(' · ')} ${transaction.kind === 'cancellation' ? '차감 반영' : '인정'}`
                   : '';
-                button.setAttribute('aria-label', `${cardLabel}, ${transaction.merchant || '확인 필요'}, ${amount.textContent}, ${kindLabel(transaction.kind)}, ${status.textContent}${decisionLabel}, 상세 검토`);
+                button.setAttribute('aria-label', `${cardLabel}, ${transaction.merchant || '확인 필요'}, ${amount.textContent}, ${kindLabel(transaction.kind)}, ${status.textContent}${decisionLabel}${hint.childElementCount ? ', ' + Array.from(hint.children, child => child.textContent).join(', ') : ''}, 상세 검토`);
                 button.addEventListener('click', () => {
                   if (selectable && state.selecting) { toggleInboxSelection(transaction.id); return; }
                   openDetail(transaction.id).catch(showError);
@@ -758,22 +777,39 @@ enum ProductWebPage {
               }
 
               async function loadInbox() {
+                const sequence = ++inboxSequence;
                 const data = await api('/api/v1/transactions?scope=unreviewed');
+                if (sequence !== inboxSequence || state.view !== 'inbox') return;
+                $('#inbox-feedback').hidden = true;
                 state.inboxTransactions = data.transactions;
-                const ids = new Set(data.transactions.map(value => value.id));
-                state.selectedIds = new Set([...state.selectedIds].filter(id => ids.has(id)));
-                if (data.transactions.length === 0) state.selecting = false;
-                $('#inbox-count').textContent = data.transactions.length;
-                $('#inbox-empty').hidden = data.transactions.length !== 0;
+                resetInboxSelection();
                 renderInbox();
               }
 
-              const selectableInboxTransactions = () => state.inboxTransactions.filter(value => value.cardId);
+              const selectableInboxTransactions = () => state.inboxTransactions.filter(
+                value => state.reviewingSuggestions ? hasFullSuggestion(value) : value.cardId
+              );
 
               function renderInbox() {
                 const list = $('#inbox-list');
+                $('#inbox-empty').hidden = state.inboxTransactions.length !== 0;
                 list.classList.toggle('is-selecting', state.selecting);
-                list.replaceChildren(...state.inboxTransactions.map(value => transactionRow(value, true, true)));
+                const suggested = state.inboxTransactions.filter(hasFullSuggestion);
+                const manual = state.inboxTransactions.filter(value => !hasFullSuggestion(value));
+                const grouped = !state.selecting && suggested.length > 0 && manual.length > 0;
+                $('#inbox-heading-label').textContent = state.reviewingSuggestions ? '자동 분류' : '미확인 거래';
+                $('#inbox-count').textContent = state.reviewingSuggestions ? suggested.length : state.inboxTransactions.length;
+                renderSuggestionSummary(suggested);
+                const title = $('#inbox-section-title');
+                title.hidden = !grouped;
+                title.textContent = `직접 확인 ${manual.length}건`;
+                const visible = state.reviewingSuggestions ? suggested : grouped ? manual : state.inboxTransactions;
+                list.replaceChildren(...visible.map(value => transactionRow(value, true, true)));
+                if (grouped) {
+                  const heading = document.createElement('h2');
+                  heading.className = 'cp-inbox-title'; heading.textContent = `자동 분류 ${suggested.length}건`;
+                  list.append(heading, ...suggested.map(value => transactionRow(value, true, true)));
+                }
                 $('#inbox-toolbar').hidden = selectableInboxTransactions().length === 0 && !state.selecting;
                 $('#inbox-select-toggle').textContent = state.selecting ? '선택 취소' : '여러 건 선택';
                 $('#inbox-select-all-label').hidden = !state.selecting;
@@ -781,6 +817,7 @@ enum ProductWebPage {
               }
 
               function toggleInboxSelection(id) {
+                if (state.savingBatch) return;
                 if (state.selectedIds.has(id)) state.selectedIds.delete(id); else state.selectedIds.add(id);
                 const row = $(`#inbox-list [data-transaction-id="${id}"]`);
                 if (row) {
@@ -797,12 +834,24 @@ enum ProductWebPage {
                 else if (!$('#bulk-bar').hidden) $('#bulk-open').focus({ preventScroll: true });
               }
 
-              function setInboxSelecting(selecting) {
-                state.selecting = selecting;
+              function resetInboxSelection() {
+                state.selecting = false;
+                state.reviewingSuggestions = false;
                 state.bulkSheetOpen = false;
                 state.selectedIds = new Set();
-                $$('input[name="bulk-performance"]').forEach(input => { input.checked = false; });
+                $$('input[name="bulk-performance"], #bulk-benefits input').forEach(input => { input.checked = false; });
+              }
+
+              function setInboxSelecting(selecting, suggestions = false) {
+                if (state.savingBatch) return;
+                resetInboxSelection();
+                state.selecting = selecting;
+                state.reviewingSuggestions = suggestions;
+                if (suggestions) state.selectedIds = new Set(selectableInboxTransactions().map(value => value.id));
+                $('#inbox-feedback').hidden = true;
                 renderInbox();
+                $('#inbox-heading').focus({ preventScroll: true });
+                window.scrollTo(0, 0);
               }
 
               function selectedInboxTransactions() {
@@ -820,6 +869,12 @@ enum ProductWebPage {
                 if (!hasSelection) state.bulkSheetOpen = false;
                 $('#bulk-bar').hidden = !hasSelection || state.bulkSheetOpen;
                 $('#bulk-bar-count').textContent = `${selected.length}건 선택`;
+                $('#bulk-open').hidden = state.reviewingSuggestions;
+                $('#suggestion-save').hidden = !state.reviewingSuggestions;
+                $('#suggestion-save').disabled = state.savingBatch;
+                $('#suggestion-save').textContent = state.savingBatch ? '저장 중…' : '추천대로 확정';
+                $('#inbox-select-all').disabled = state.savingBatch;
+                $('#inbox-select-toggle').disabled = state.savingBatch;
                 const panel = $('#bulk-panel');
                 panel.hidden = !state.bulkSheetOpen;
                 $('#bulk-backdrop').hidden = !state.bulkSheetOpen;
@@ -850,7 +905,7 @@ enum ProductWebPage {
 
               function updateBulkSaveState() {
                 const performance = document.querySelector('input[name="bulk-performance"]:checked')?.value;
-                $('#bulk-save').disabled = !performance || selectedInboxTransactions().length === 0;
+                $('#bulk-save').disabled = state.savingBatch || !performance || selectedInboxTransactions().length === 0;
               }
 
               async function saveBulkReview() {
@@ -868,18 +923,48 @@ enum ProductWebPage {
                   },
                   aggregationExcluded: false
                 }));
-                $('#bulk-save').disabled = true;
+                await submitBatch(items, false);
+              }
+
+              async function submitBatch(items, confirmSuggestions) {
+                if (!items.length || state.savingBatch) return;
+                const feedback = $('#inbox-feedback');
+                feedback.hidden = true;
+                state.savingBatch = true;
+                renderBulkPanel();
+                let saved = false;
                 try {
-                  await api('/api/v1/transactions/bulk-review', { method: 'POST', body: JSON.stringify({ items }) });
+                  await api('/api/v1/transactions/bulk-review', {
+                    method: 'POST', body: JSON.stringify({ items, confirmSuggestions })
+                  });
+                  saved = true;
+                  clearError();
+                  toast(`${items.length}건을 확인했습니다`);
+                  const completed = new Set(items.map(item => item.id));
+                  state.inboxTransactions = state.inboxTransactions.filter(t => !completed.has(t.id));
+                  resetInboxSelection();
+                  renderInbox();
+                  if (state.view === 'inbox') {
+                    window.scrollTo(0, 0);
+                    await loadInbox();
+                  }
                 } catch (error) {
-                  updateBulkSaveState();
-                  throw error;
+                  if (state.view !== 'inbox') throw error;
+                  if (state.bulkSheetOpen) setBulkSheetOpen(false);
+                  const stale = !saved && (error.status === 409 || error.status === 404);
+                  if (stale) {
+                    resetInboxSelection();
+                    renderInbox();
+                    await loadInbox();
+                  }
+                  feedback.textContent = saved ? '저장했지만 목록을 불러오지 못했어요. 새로고침해 주세요.'
+                    : stale ? '거래나 추천이 바뀌어 저장하지 않았어요. 다시 선택해 주세요.' : error.message;
+                  feedback.hidden = false;
+                  window.scrollTo(0, 0);
+                } finally {
+                  state.savingBatch = false;
+                  renderBulkPanel();
                 }
-                clearError();
-                toast(`${items.length}건을 확인했습니다`);
-                state.selecting = false; state.selectedIds = new Set(); state.bulkSheetOpen = false;
-                $$('input[name="bulk-performance"]').forEach(input => { input.checked = false; });
-                await loadInbox();
               }
 
               function setProgress(element, current, maximum) {
@@ -1132,12 +1217,17 @@ enum ProductWebPage {
                 $('#detail-parse-status').textContent = transaction.parseStatus === 'parsed' ? '문자를 정상적으로 분류했습니다.' : '문자 분류를 확인해야 합니다.';
                 $('#detail-received-message').textContent = data.receivedMessage;
                 $('#aggregation-excluded').checked = transaction.aggregationExcluded;
-                $('#performance-included').checked = transaction.performance === 'included'; $('#performance-excluded').checked = transaction.performance === 'excluded';
+                renderSuggestionHint($('#detail-suggestion'), transaction, true);
+                const suggestion = transaction.reviewStatus === 'unreviewed' ? transaction.reviewSuggestion : null;
+                const performance = transaction.performance ?? suggestion?.performance;
+                const benefitIds = hasFullSuggestion(transaction) ? suggestion.benefitIds : transaction.benefitIds;
+                $('#performance-included').checked = performance === 'included';
+                $('#performance-excluded').checked = performance === 'excluded';
                 $('#detail-memo').value = transaction.memo || '';
                 const benefits = $('#detail-benefits'); benefits.replaceChildren();
                 (card()?.benefits || []).forEach(benefit => {
                   const row = document.createElement('div'); row.className = 'cp-check-row';
-                  const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.id = `benefit-${benefit.id}`; checkbox.value = benefit.id; checkbox.checked = transaction.benefitIds.includes(benefit.id);
+                  const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.id = `benefit-${benefit.id}`; checkbox.value = benefit.id; checkbox.checked = benefitIds.includes(benefit.id);
                   const label = document.createElement('label'); label.htmlFor = checkbox.id; label.textContent = benefit.label;
                   const wrap = document.createElement('div'); wrap.className = 'cp-check-progress'; wrap.id = `benefit-progress-${benefit.id}`;
                   const metric = document.createElement('div'); metric.className = 'cp-metric-label'; const caption = document.createElement('span'); caption.textContent = '받은 혜택'; const amount = document.createElement('strong'); metric.append(caption, amount);
@@ -1149,6 +1239,7 @@ enum ProductWebPage {
                 $('#review-section').classList.toggle('is-disabled', !isAssigned);
                 $$('#review-section input').forEach(input => { input.disabled = !isAssigned; });
                 await showView('detail');
+                window.scrollTo(0, 0);
                 if (isAssigned) updateReviewPreview();
               }
 
@@ -1160,8 +1251,16 @@ enum ProductWebPage {
                 const performance = aggregationExcluded ? null : document.querySelector('input[name="performance"]:checked')?.value || null;
                 if (!aggregationExcluded && !performance) { showError(new Error('실적 인정 또는 제외를 선택해 주세요.')); return; }
                 const benefitIds = aggregationExcluded ? [] : $$('#detail-benefits input:checked').map(input => input.value);
-                await api(`/api/v1/transactions/${transaction.id}`, { method: 'PATCH', body: JSON.stringify({ review: { performance, benefitIds, memo: $('#detail-memo').value }, aggregationExcluded }) });
-                toast('저장했습니다'); await showView(state.returnView);
+                $('#detail-save').disabled = true;
+                try {
+                  await api(`/api/v1/transactions/${transaction.id}`, { method: 'PATCH', body: JSON.stringify({
+                    review: { performance, benefitIds, memo: $('#detail-memo').value },
+                    aggregationExcluded, onlyIfUnreviewed: transaction.reviewStatus === 'unreviewed'
+                  }) });
+                  toast('저장했습니다'); await showView(state.returnView);
+                } finally {
+                  if (state.activeTransaction === transaction) $('#detail-save').disabled = false;
+                }
               }
 
               async function deleteTransaction() {
@@ -1236,6 +1335,11 @@ enum ProductWebPage {
                 } catch (error) {
                   showError(error);
                 }
+              });
+              $('#suggestion-open').addEventListener('click', () => setInboxSelecting(true, true));
+              $('#suggestion-save').addEventListener('click', () => {
+                if (!state.reviewingSuggestions) return;
+                submitBatch(suggestionReviewItems(selectedInboxTransactions()), true).catch(showError);
               });
               $('#inbox-select-toggle').addEventListener('click', () => setInboxSelecting(!state.selecting));
               $('#inbox-select-all').addEventListener('change', event => {

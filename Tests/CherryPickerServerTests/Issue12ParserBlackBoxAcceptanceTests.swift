@@ -196,6 +196,7 @@ final class Issue12ParserBlackBoxAcceptanceTests: XCTestCase, @unchecked Sendabl
             XCTAssertEqual(resolved["cardId"] as? String, cardID)
             XCTAssertEqual(resolved["cardLastFour"] as? String, "1234")
             XCTAssertEqual(resolved["kind"] as? String, "cancellation")
+            XCTAssertNil(resolved["reviewSuggestion"])
             XCTAssertEqual(resolved["amount"] as? Int, 13_100)
             XCTAssertEqual(resolved["merchant"] as? String, "합성취소가맹점")
             XCTAssertEqual(
@@ -388,6 +389,7 @@ final class Issue12ParserBlackBoxAcceptanceTests: XCTestCase, @unchecked Sendabl
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
+        XCTAssertNil(transaction["reviewSuggestion"], file: file, line: line)
         XCTAssertTrue(isNilJSONValue(transaction["cardId"]), file: file, line: line)
         XCTAssertTrue(isNilJSONValue(transaction["cardDisplayName"]), file: file, line: line)
         XCTAssertTrue(isNilJSONValue(transaction["cardLastFour"]), file: file, line: line)

@@ -416,7 +416,9 @@ public struct CherryPickerHTTPApplication {
                 let update = try codec.decode(
                     BulkTransactionReviewRequest.self, from: Data(body.readableBytesView)
                 )
-                guard let transactions = try await store.reviewTransactions(update.items) else {
+                guard let transactions = try await store.reviewTransactions(
+                    update.items, confirmSuggestions: update.confirmSuggestions == true
+                ) else {
                     return Self.notFoundResponse()
                 }
                 return Self.jsonResponse(
@@ -425,6 +427,8 @@ public struct CherryPickerHTTPApplication {
                 )
             } catch ManagementStoreError.invalidInput {
                 return Self.badRequestResponse()
+            } catch ManagementStoreError.reviewConflict {
+                return Self.reviewConflictResponse()
             } catch is DecodingError {
                 return Self.badRequestResponse()
             } catch {
@@ -491,6 +495,8 @@ public struct CherryPickerHTTPApplication {
                 )
             } catch ManagementStoreError.invalidInput {
                 return Self.badRequestResponse()
+            } catch ManagementStoreError.reviewConflict {
+                return Self.reviewConflictResponse()
             } catch is DecodingError {
                 return Self.badRequestResponse()
             } catch {
@@ -574,6 +580,10 @@ public struct CherryPickerHTTPApplication {
 
     private static func notFoundResponse() -> EditedResponse<String> {
         jsonResponse(status: .notFound, data: Data(#"{"error":"not_found"}"#.utf8))
+    }
+
+    private static func reviewConflictResponse() -> EditedResponse<String> {
+        jsonResponse(status: .conflict, data: Data(#"{"error":"review_conflict"}"#.utf8))
     }
 
     private static func badRequestResponse() -> EditedResponse<String> {
